@@ -42,6 +42,8 @@ def fetch_applications(
     existing_thread_ids: set[str],
     gemini_api_key: str | None = None,
     existing_subject_keys: set[tuple] | None = None,
+    ollama_model: str | None = None,
+    ollama_base_url: str | None = None,
 ) -> list[JobApplication]:
     """
     Query Gmail for job application emails since `since`,
@@ -50,6 +52,7 @@ def fetch_applications(
 
     If gemini_api_key is provided, all emails are passed through Gemini Flash
     for email_type classification and false-positive filtering.
+    If ollama_model is provided, Ollama is used instead of Gemini.
     """
     service = build_gmail_service(creds)
     since_str = since.strftime("%Y/%m/%d")
@@ -93,24 +96,31 @@ def fetch_applications(
         ats_provider = detect_ats_provider(from_header)
         email_type = "Unknown"
 
-        # Always call Gemini when key is available — needed for email_type
+        # Always call the LLM when configured — needed for email_type
         # classification and false positive filtering on the broader query
-        if gemini_api_key:
+        if ollama_model:
+            from classifier import classify_and_extract_ollama
+            body = _get_email_body(service, msg_stub["id"])
+            result = classify_and_extract_ollama(subject, from_header, snippet, body, ollama_model, ollama_base_url or "http://localhost:11434")
+            llm_calls += 1
+        elif gemini_api_key:
             from classifier import classify_and_extract
             body = _get_email_body(service, msg_stub["id"])
             result = classify_and_extract(subject, from_header, snippet, gemini_api_key, body)
             llm_calls += 1
+        else:
+            result = None
 
-            if result is not None:
-                if not result.get("is_job_related", True):
-                    print(f"  [SKIP] False positive filtered: {subject!r}")
-                    skipped_false_positives += 1
-                    continue
+        if result is not None:
+            if not result.get("is_job_related", True):
+                print(f"  [SKIP] False positive filtered: {subject!r}")
+                skipped_false_positives += 1
+                continue
 
-                company = result.get("company") or company
-                job_title = result.get("job_title") or job_title
-                ats_provider = result.get("ats_provider") or ats_provider
-                email_type = result.get("email_type") or email_type
+            company = result.get("company") or company
+            job_title = result.get("job_title") or job_title
+            ats_provider = result.get("ats_provider") or ats_provider
+            email_type = result.get("email_type") or email_type
 
         subject_key = (company.strip().lower(), subject.strip().lower())
         if subject_key in seen_subject_keys:
@@ -132,8 +142,9 @@ def fetch_applications(
         )
         applications.append(app)
 
-    if gemini_api_key:
-        print(f"[INFO] Gemini used for {llm_calls} email(s), {skipped_false_positives} false positive(s) and {skipped_dupes} duplicate(s) filtered.")
+    if llm_calls:
+        backend = f"Ollama({ollama_model})" if ollama_model else "Gemini"
+        print(f"[INFO] {backend} used for {llm_calls} email(s), {skipped_false_positives} false positive(s) and {skipped_dupes} duplicate(s) filtered.")
 
     applications.sort(key=lambda a: a.date_applied)
     return applications

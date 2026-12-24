@@ -98,10 +98,13 @@ def cmd_auth(args) -> None:
     run_auth_flow()
 
 
+def load_config() -> dict:
+    return json.loads(Path("config.json").read_text()) if Path("config.json").exists() else {}
+
+
 def load_gemini_key() -> str | None:
     """Load Gemini API key from config.json if present."""
-    config = json.loads(Path("config.json").read_text()) if Path("config.json").exists() else {}
-    key = config.get("gemini_api_key")
+    key = load_config().get("gemini_api_key")
     if not key:
         print(
             "[WARNING] No gemini_api_key found in config.json — "
@@ -110,6 +113,14 @@ def load_gemini_key() -> str | None:
             file=sys.stderr,
         )
     return key or None
+
+
+def load_ollama_config() -> tuple[str, str]:
+    """Return (model, base_url) for Ollama from config.json, with defaults."""
+    config = load_config()
+    model = config.get("ollama_model", "llama3")
+    base_url = config.get("ollama_base_url", "http://localhost:11434")
+    return model, base_url
 
 
 def cmd_scan(args) -> None:
@@ -121,8 +132,18 @@ def cmd_scan(args) -> None:
         print("[INFO] No valid token found. Running auth flow...")
         creds = run_auth_flow()
 
-    gemini_api_key = load_gemini_key()
     use_local = args.local
+    use_ollama = args.ollama
+
+    if use_ollama:
+        gemini_api_key = None
+        ollama_model, ollama_base_url = load_ollama_config()
+        if args.ollama_model:
+            ollama_model = args.ollama_model
+        print(f"[INFO] Using Ollama model '{ollama_model}' at {ollama_base_url}")
+    else:
+        gemini_api_key = load_gemini_key()
+        ollama_model = ollama_base_url = None
 
     # Determine start date
     if use_local:
@@ -143,7 +164,7 @@ def cmd_scan(args) -> None:
             since = DEFAULT_SINCE
 
         print(f"[INFO] Scanning from {since} (local mode)")
-        applications = fetch_applications(creds, since, existing_thread_ids, gemini_api_key)
+        applications = fetch_applications(creds, since, existing_thread_ids, gemini_api_key, ollama_model=ollama_model, ollama_base_url=ollama_base_url)
 
         if not applications:
             print("[INFO] No new applications found.")
@@ -171,7 +192,7 @@ def cmd_scan(args) -> None:
                 since = DEFAULT_SINCE
 
         print(f"[INFO] Scanning from {since}")
-        applications = fetch_applications(creds, since, existing_thread_ids, gemini_api_key, existing_subject_keys)
+        applications = fetch_applications(creds, since, existing_thread_ids, gemini_api_key, existing_subject_keys, ollama_model=ollama_model, ollama_base_url=ollama_base_url)
 
         if not applications:
             print("[INFO] No new applications found.")
@@ -218,6 +239,17 @@ def main() -> None:
         "--local",
         action="store_true",
         help="Write results to local applications_log.json instead of Google Sheets.",
+    )
+    parser.add_argument(
+        "--ollama",
+        action="store_true",
+        help="Use a local Ollama model for classification instead of Gemini. Configure ollama_model and ollama_base_url in config.json.",
+    )
+    parser.add_argument(
+        "--ollama-model",
+        dest="ollama_model",
+        metavar="MODEL",
+        help="Ollama model to use (overrides ollama_model in config.json). Requires --ollama. E.g. mistral:7b, llama3.1:8b.",
     )
 
     args = parser.parse_args()

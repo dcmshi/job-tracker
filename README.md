@@ -2,7 +2,7 @@
 
 A CLI tool that scans your Gmail for job search related emails and logs structured data to Google Sheets for organised tracking.
 
-Captures application confirmations, recruiter outreach, interviews, rejections, assessments, and offers — classified automatically using Gemini Flash.
+Captures application confirmations, recruiter outreach, interviews, rejections, assessments, and offers — classified automatically using Gemini Flash or a local Ollama model.
 
 ---
 
@@ -37,7 +37,9 @@ uv sync
 
 > See `credentials.template.json` for the expected file structure.
 
-### 3. Get a Gemini API key
+### 3. Configure a classifier (choose one)
+
+#### Option A: Gemini Flash (cloud)
 
 1. Go to [aistudio.google.com](https://aistudio.google.com/)
 2. Click **Get API key → Create API key**
@@ -50,7 +52,46 @@ uv sync
 }
 ```
 
-> The Gemini key is used to classify email types (Interview, Rejection, etc.) and enrich extraction. The free tier allows 1,500 requests/day — well above typical scan volume.
+> The free tier allows 1,500 requests/day — well above typical scan volume. Use `--scan` (no extra flag) to use Gemini.
+
+#### Option B: Ollama (local, free)
+
+Run any Ollama-compatible model locally via Docker — no API key or billing required.
+
+**First-time setup — start the container and pull a model:**
+
+```bash
+docker run -d --name ollama -p 11434:11434 ollama/ollama
+docker exec ollama ollama pull llama3.1:8b   # or mistral:7b, qwen2.5:7b
+```
+
+**Subsequent runs — the container and model persist, just start it:**
+
+```bash
+docker start ollama
+```
+
+**Stop when done:**
+
+```bash
+docker stop ollama
+```
+
+**Configure `config.json`** (optional — defaults shown):
+
+```json
+{
+  "ollama_model": "llama3.1:8b",
+  "ollama_base_url": "http://localhost:11434"
+}
+```
+
+> Use `--scan --ollama` to route classification through Ollama instead of Gemini. Both keys can coexist in `config.json` — `--ollama` takes precedence when passed.
+
+> **Windows note:** If email subjects contain emoji, prefix the run command with `PYTHONUTF8=1` to avoid a codec error:
+> ```bash
+> PYTHONUTF8=1 uv run python main.py --scan --ollama
+> ```
 
 ### 4. Authenticate
 
@@ -78,14 +119,20 @@ On first run, this will:
 ## Usage
 
 ```bash
-# Incremental scan (picks up from latest date in sheet)
+# Incremental scan using Gemini (picks up from latest date in sheet)
 uv run python main.py --scan
+
+# Incremental scan using local Ollama model
+uv run python main.py --scan --ollama
 
 # Scan from a specific date
 uv run python main.py --scan --since 2026-02-01
 
 # Write to local JSON file instead of Google Sheets
 uv run python main.py --scan --local
+
+# Combine flags freely
+uv run python main.py --scan --ollama --since 2026-02-01 --local
 
 # Re-run OAuth flow (e.g. if token expires)
 uv run python main.py --auth
@@ -103,7 +150,7 @@ Results are written to your Google Sheet with the following columns:
 | B | `company` | Parsed from subject/sender/body — defaults to `Unknown` |
 | C | `job_title` | Extracted from email body — defaults to `Unknown` |
 | D | `date_applied` | Date of the email |
-| E | `email_type` | Classified by Gemini: Application Confirmation, Recruiter Outreach, Interview, Rejection, Assessment, Offer, Other |
+| E | `email_type` | Classified by Gemini or Ollama: Application Confirmation, Recruiter Outreach, Interview, Rejection, Assessment, Offer, Other |
 | F | `ats_provider` | Detected from sender domain — defaults to `Unknown` |
 | G | `email_subject` | Raw subject line |
 | H | `thread_link` | Direct Gmail link to the thread |
@@ -118,7 +165,7 @@ Results are written to your Google Sheet with the following columns:
 | `credentials.json` | Your Google OAuth client secret (**gitignored**, never commit) |
 | `credentials.template.json` | Setup instructions and expected JSON structure |
 | `token.json` | Auto-generated OAuth token (**gitignored**) |
-| `config.json` | Stores Sheet ID and Gemini API key after first run (**gitignored**) |
+| `config.json` | Stores Sheet ID, Gemini API key, and Ollama settings after first run (**gitignored**) |
 | `applications_log.json` | Local fallback log when using `--local` (**gitignored**) |
 
 ---
@@ -126,8 +173,11 @@ Results are written to your Google Sheet with the following columns:
 ## Quick Reference
 
 ```bash
-# Day-to-day use
+# Day-to-day use (Gemini)
 uv run python main.py --scan
+
+# Day-to-day use (Ollama — local, free)
+uv run python main.py --scan --ollama
 
 # Re-scan from a specific date
 uv run python main.py --scan --since 2026-01-01

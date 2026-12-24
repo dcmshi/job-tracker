@@ -1,5 +1,5 @@
 """
-LLM-based classifier using Gemini Flash.
+LLM-based classifier supporting Gemini Flash and local Ollama models.
 Called on every email to classify type and filter false positives,
 and to enrich company/job_title/ats_provider where regex falls short.
 """
@@ -8,7 +8,7 @@ import json
 from google import genai
 from google.genai import types
 
-MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-2.5-flash"
 
 # Valid email_type values
 EMAIL_TYPES = [
@@ -53,6 +53,16 @@ Rules:
 - Return null (not the string "null") for fields you cannot determine
 """
 
+REQUIRED_FIELDS = {"is_job_related", "email_type", "company", "job_title", "ats_provider"}
+
+
+def _validate(data: dict, backend: str) -> dict | None:
+    missing = REQUIRED_FIELDS - set(data.keys())
+    if missing:
+        print(f"  [WARN] {backend} response missing fields: {missing}")
+        return None
+    return data
+
 
 def classify_and_extract(
     subject: str,
@@ -61,17 +71,7 @@ def classify_and_extract(
     api_key: str,
     body: str = "",
 ) -> dict:
-    """
-    Returns a dict with keys:
-      is_job_related (bool)
-      email_type (str)
-      company (str | None)
-      job_title (str | None)
-      ats_provider (str | None)
-
-    body is used for extraction only — never logged or stored.
-    Returns None if the API call fails.
-    """
+    """Classify via Gemini Flash. Returns None on failure."""
     try:
         client = genai.Client(api_key=api_key)
         prompt = PROMPT.format(
@@ -82,22 +82,51 @@ def classify_and_extract(
             email_types=EMAIL_TYPES,
         )
         response = client.models.generate_content(
-            model=MODEL,
+            model=GEMINI_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
             ),
         )
         data = json.loads(response.text)
-        required = {"is_job_related", "email_type", "company", "job_title", "ats_provider"}
-        missing = required - set(data.keys())
-        if missing:
-            print(f"  [WARN] Gemini response missing fields: {missing}")
-            return None
-        return data
+        return _validate(data, "Gemini")
     except json.JSONDecodeError as e:
         print(f"  [WARN] Gemini returned invalid JSON: {e}")
         return None
     except Exception as e:
         print(f"  [WARN] Gemini classification failed: {e}")
+        return None
+
+
+def classify_and_extract_ollama(
+    subject: str,
+    from_header: str,
+    snippet: str,
+    body: str = "",
+    model: str = "llama3",
+    base_url: str = "http://localhost:11434",
+) -> dict | None:
+    """Classify via a local Ollama model. Returns None on failure."""
+    try:
+        from ollama import Client
+        client = Client(host=base_url)
+        prompt = PROMPT.format(
+            subject=subject,
+            from_header=from_header,
+            snippet=snippet,
+            body=body[:1000] if body else "(not available)",
+            email_types=EMAIL_TYPES,
+        )
+        response = client.chat(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            format="json",
+        )
+        data = json.loads(response.message.content)
+        return _validate(data, f"Ollama({model})")
+    except json.JSONDecodeError as e:
+        print(f"  [WARN] Ollama returned invalid JSON: {e}")
+        return None
+    except Exception as e:
+        print(f"  [WARN] Ollama classification failed: {e}")
         return None
